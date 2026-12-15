@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+import urllib.request
 
 DOCS = ("LICENSE", "COPYRIGHT.md", "README.md", "ANLEITUNG.md", "PRIVACY.md",
         "SECURITY.md", "THIRD_PARTY_NOTICES.md", "BUILD.md", "CHANGELOG.md")
@@ -14,6 +15,17 @@ DOCS = ("LICENSE", "COPYRIGHT.md", "README.md", "ANLEITUNG.md", "PRIVACY.md",
 def is_notice(name):
     name = name.lower()
     return any(name.startswith(x) for x in ("license", "licence", "notice", "copying", "copyright"))
+
+def upstream_license(root, filename, url, expected):
+    local = root / "LICENSES" / filename
+    if local.is_file():
+        data = local.read_bytes()
+    else:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            data = response.read(500_000)
+    if expected.encode() not in data:
+        raise RuntimeError(f"Unable to validate upstream license: {filename}")
+    return data
 
 def main():
     parser = argparse.ArgumentParser()
@@ -35,7 +47,8 @@ def main():
             parser.error("--zxing is required for Android")
         target = dest / "third-party" / "ZXing-3.5.3"
         target.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / "LICENSES" / "Apache-2.0.txt", target / "LICENSE.txt")
+        shutil.copy2(root / "LICENSES" / "ZXing-3.5.3-LICENSE.txt", target / "LICENSE.txt")
+        shutil.copy2(root / "LICENSES" / "ZXing-3.5.3-NOTICE.txt", target / "NOTICE.txt")
         with zipfile.ZipFile(args.zxing) as jar:
             for name in jar.namelist():
                 parts = name.split("/")
@@ -48,13 +61,21 @@ def main():
         versions.extend([sys.version, ssl.OPENSSL_VERSION, backend.openssl_version_text()])
         required = {"mss", "pillow", "qrcode", "cryptography"}
         found = set()
+        relevant = required | {"cffi", "pycparser", "pyinstaller", "pyinstaller-hooks-contrib",
+                               "altgraph", "pefile", "pywin32-ctypes", "packaging", "setuptools"}
         for dist in md.distributions():
             name = dist.metadata.get("Name") or "unknown"
+            if name.lower().replace("_", "-") not in relevant:
+                continue
             safe = re.sub(r"[^a-zA-Z0-9._-]", "_", name)
             versions.append(f"{name} {dist.version}")
             target = dest / "third-party" / safe
             for item in dist.files or []:
-                if not (is_notice(item.name) or "licenses" in [part.lower() for part in item.parts]):
+                parts = [part.lower() for part in item.parts]
+                metadata_license = "licenses" in parts and any(p.endswith(".dist-info") for p in parts)
+                if item.suffix.lower() in (".py", ".pyc", ".pyo", ".so", ".dll", ".exe"):
+                    continue
+                if not (is_notice(item.name) or metadata_license):
                     continue
                 path = Path(dist.locate_file(item))
                 if not path.is_file():
@@ -76,15 +97,28 @@ def main():
                 for path in folder.rglob("*"):
                     if path.is_file() and is_notice(path.name):
                         shutil.copy2(path, runtime / re.sub(r"[^a-zA-Z0-9._-]", "_", str(path.relative_to(base))))
-        # OpenSSL 3 uses Apache-2.0. Preserve upstream license and notices
-        # separately from the cryptography wheel's own license files.
+        # Retain exact version-specific upstream notices for both OpenSSL builds.
         openssl = dest / "third-party" / "OpenSSL"
         openssl.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / "LICENSES" / "Apache-2.0.txt", openssl / "Apache-2.0.txt")
-        (openssl / "NOTICE.txt").write_text(
-            "OpenSSL: copyright OpenSSL Project Authors. See https://www.openssl.org/ and "
-            "https://github.com/openssl/openssl for upstream source and license notices.\n",
-            encoding="utf-8")
+        for version_text in {ssl.OPENSSL_VERSION, backend.openssl_version_text()}:
+            match = re.search(r"OpenSSL (\d+\.\d+\.\d+[a-z]?)", version_text)
+            if not match:
+                raise RuntimeError("Unknown OpenSSL build: " + version_text)
+            version = match.group(1)
+            name = f"OpenSSL-{version}-LICENSE.txt"
+            (openssl / name).write_bytes(upstream_license(
+                root, name, f"https://raw.githubusercontent.com/openssl/openssl/openssl-{version}/LICENSE.txt",
+                "Apache License"))
+        import tkinter
+        tcl_version = tkinter.Tcl().eval("info patchlevel")
+        if not re.fullmatch(r"\d+\.\d+\.\d+", tcl_version):
+            raise RuntimeError("Unknown Tcl build: " + tcl_version)
+        versions.append("Tcl " + tcl_version)
+        tag = "core-" + tcl_version.replace(".", "-")
+        name = f"Tcl-{tcl_version}-LICENSE.txt"
+        (runtime / name).write_bytes(upstream_license(
+            root, name, f"https://raw.githubusercontent.com/tcltk/tcl/{tag}/license.terms",
+            "The authors hereby grant permission"))
     (dest / "BUILD-VERSIONS.txt").write_text("\n".join(sorted(versions)) + "\n", encoding="utf-8")
 
 if __name__ == "__main__":

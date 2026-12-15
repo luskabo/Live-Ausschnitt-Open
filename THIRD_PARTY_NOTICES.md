@@ -15,11 +15,11 @@ Live-Ausschnitt selbst: GPL-3.0-only, siehe LICENSE und COPYRIGHT.md. Die folgen
 | OpenSSL | TLS und Kryptografie | [OpenSSL-Lizenz](https://github.com/openssl/openssl) |
 | cffi, pycparser, ggf. weitere Laufzeitabhängigkeiten | Python-Abhängigkeiten | Lizenztexte der tatsächlich verwendeten Distributionen |
 
-Windows-Binärdateien können Microsoft-Laufzeitkomponenten enthalten; deren weitergehende Bedingungen bleiben unberührt. Das beim Build erzeugte Lizenzverzeichnis enthält die Lizenz- und Attributionsdateien aus den installierten Paketen sowie die verfügbaren Laufzeitlizenztexte und eine Versionsliste. Es kann auch Hinweise reiner Build-Abhängigkeiten enthalten. Hinweise, Copyrights und zusätzliche Lizenzen in diesen Texten sind zu beachten.
+Windows-Binärdateien können Microsoft-Laufzeitkomponenten enthalten; deren weitergehende Bedingungen bleiben unberührt. Das beim Build erzeugte Lizenzverzeichnis enthält die Lizenz- und Attributionsdateien aus den relevanten installierten Paketen, die Original-Lizenztexte der tatsächlich verwendeten Tcl- und OpenSSL-Versionen sowie weitere verfügbare Laufzeitlizenztexte und eine Versionsliste. Es kann auch Hinweise reiner Build-Abhängigkeiten enthalten. Hinweise, Copyrights und zusätzliche Lizenzen in diesen Texten sind zu beachten.
 
 ## Android
 
-ZXing Core 3.5.3 (QR-Code-Erkennung) – Copyright ZXing authors and contributors. [Apache License 2.0](LICENSES/Apache-2.0.txt); [Originalprojekt/Quellcode](https://github.com/zxing/zxing/tree/zxing-3.5.3). Die Lizenz und ggf. NOTICE-Dateien aus dem verwendeten JAR werden der APK und dem Release beigefügt. Android-Plattformbibliotheken werden über die Android-Schnittstellen genutzt.
+ZXing Core 3.5.3 (QR-Code-Erkennung) – Copyright ZXing authors and contributors. [Apache License 2.0](LICENSES/Apache-2.0.txt); [Originalprojekt/Quellcode](https://github.com/zxing/zxing/tree/zxing-3.5.3). Die vollständigen [Original-Lizenzbedingungen](LICENSES/ZXing-3.5.3-LICENSE.txt) und [NOTICE](LICENSES/ZXing-3.5.3-NOTICE.txt) des exakten Tags sowie ggf. weitere Hinweise aus dem verwendeten JAR werden der APK und dem Release beigefügt. Android-Plattformbibliotheken werden über die Android-Schnittstellen genutzt.
 
 ## Build-Werkzeuge
 

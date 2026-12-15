@@ -2,6 +2,11 @@ name: Android APK
 on:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      require_persistent_signing:
+        required: false
+        type: boolean
+        default: false
     secrets:
       ANDROID_KEYSTORE_B64:
         required: false
@@ -79,18 +84,21 @@ jobs:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          REQUIRE_PERSISTENT_SIGNING: ${{ inputs.require_persistent_signing }}
         run: |
           set -euo pipefail
           BT="$ANDROID_HOME/build-tools/36.0.0"
-          if [ "$REPOSITORY_PRIVATE" != "true" ] && { [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; }; then
-            echo "::error::Public builds require a permanent signing key."
+          if { [ "$REPOSITORY_PRIVATE" != "true" ] || [ "$REQUIRE_PERSISTENT_SIGNING" = "true" ]; } && { [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; }; then
+            echo "::error::Public and release builds require a permanent signing key."
             exit 1
           fi
           if { [ -n "$KEYSTORE_B64" ] && [ -z "$KEYSTORE_PASSWORD" ]; } || { [ -z "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; }; then
             echo "::error::Configure both signing secrets or neither for a temporary beta key."
             exit 1
           fi
+          SIGNING_MODE=temporary
           if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            SIGNING_MODE=persistent
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/live.jks"
           else
             KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
@@ -100,7 +108,9 @@ jobs:
           fi
           mkdir -p release
           "$BT/apksigner" sign --ks "$RUNNER_TEMP/live.jks" --ks-key-alias live --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out "release/$APK_FILE" out/aligned.apk
-          "$BT/apksigner" verify --verbose --print-certs "release/$APK_FILE"
+          "$BT/apksigner" verify --verbose --print-certs "release/$APK_FILE" | tee release/APK-CERTIFICATE.txt
+          printf '%s\n' "$SIGNING_MODE" > release/SIGNING-MODE.txt
+          rm -f "$RUNNER_TEMP/live.jks"
           "$BT/aapt2" dump badging "release/$APK_FILE" | grep "targetSdkVersion:'36'"
           "$BT/aapt2" dump badging "release/$APK_FILE" | grep "package: name='de.liveausschnitt.v5' versionCode='$APK_CODE' versionName='$APK_VERSION'"
           python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert {"assets/legal/LICENSE","assets/legal/SOURCE.zip"} <= set(z.namelist())' "release/$APK_FILE"

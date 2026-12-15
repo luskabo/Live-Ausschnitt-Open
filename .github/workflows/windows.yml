@@ -4,11 +4,19 @@ on:
     branches: [main, v5-low-latency, release-preparation]
     paths: ['**.py','installer.iss','requirements.txt','LICENSE','LICENSES/**','**.md','README.txt','android/**','.github/workflows/windows.yml','.github/workflows/android.yml']
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish the tested beta as a GitHub Release (requires permanent Android signing secrets)"
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   android:
     uses: ./.github/workflows/android.yml
+    with:
+      require_persistent_signing: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true }}
     secrets: inherit
   build:
     needs: android
@@ -77,3 +85,53 @@ jobs:
           path: release/
           if-no-files-found: error
 
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && github.ref == 'refs/heads/main'
+    needs: [android, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Live-Ausschnitt-*
+          path: artifacts
+      - name: Validate tested artifacts and prepare release packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir published
+          win=(artifacts/Live-Ausschnitt-Windows-*)
+          android=(artifacts/Live-Ausschnitt-Android-*)
+          test "${#win[@]}" = 1
+          test "${#android[@]}" = 1
+          test "$(cat "${android[0]}/SIGNING-MODE.txt")" = persistent
+          grep -F "$GITHUB_SHA" "${win[0]}/BUILD-VERIFIED.txt"
+          grep -F "$GITHUB_SHA" "${android[0]}/BUILD-VERIFIED.txt"
+          version="$(basename "${win[0]}" | sed 's/^Live-Ausschnitt-Windows-//')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta$ ]]
+          (cd "${win[0]}" && zip -q -r "$GITHUB_WORKSPACE/published/Live-Ausschnitt-Windows-$version.zip" .)
+          cp "${android[0]}"/Live-Ausschnitt-Android-*.apk published/
+          cp "${android[0]}/legal/SOURCE.zip" published/Live-Ausschnitt-SOURCE.zip
+          cp "${android[0]}/APK-CERTIFICATE.txt" published/
+          (cd published && sha256sum * > SHA256SUMS.txt)
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Create new beta release without overwriting existing tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          Free and open-source live screen region streaming for Windows and Android (GPLv3).
+          Windows installer and portable EXE are in the ZIP. Install the Android APK separately or via the local QR download.
+          This beta passed Windows functional self-tests and Android emulator TLS streaming tests.
+          Windows binaries are not Authenticode-signed. Android uses a persistent APK signing key.
+          Upgrading from a temporarily signed development APK may require uninstalling it once.
+          Corresponding source, third-party notices and SHA-256 checksums are included.
+          EOF
+          if gh api --silent "repos/$GITHUB_REPOSITORY/git/ref/tags/v$RELEASE_VERSION" 2>/dev/null; then
+            echo "::error::Release tag already exists; choose a new version."
+            exit 1
+          fi
+          gh release create "v$RELEASE_VERSION" published/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Live-Ausschnitt $RELEASE_VERSION" --notes-file release-notes.md
