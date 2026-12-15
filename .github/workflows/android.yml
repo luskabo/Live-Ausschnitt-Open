@@ -1,0 +1,155 @@
+name: Android APK
+on:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      ANDROID_KEYSTORE_B64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Read version from Android manifest
+        id: version
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          root = ET.parse('android/AndroidManifest.xml').getroot()
+          ns = '{http://schemas.android.com/apk/res/android}'
+          version = root.attrib[ns+'versionName']
+          code = root.attrib[ns+'versionCode']
+          package = root.attrib['package']
+          assert re.fullmatch(r'[A-Za-z0-9.-]{1,40}', version) and code.isdigit()
+          assert package == 'de.liveausschnitt.v5'
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              f.write(f'APK_VERSION={version}\nAPK_CODE={code}\nAPK_FILE=Live-Ausschnitt-Android-{version}.apk\n')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write(f'name=Live-Ausschnitt-Android-{version}\n')
+          PY
+      - name: Run Java protocol and pairing function tests
+        run: |
+          mkdir -p protocol-test
+          javac --release 8 -d protocol-test android/src/de/liveausschnitt/secure/Pairing.java android/src/de/liveausschnitt/secure/FrameProtocol.java android/tests/ProtocolTest.java
+          java -cp protocol-test de.liveausschnitt.secure.ProtocolTest
+      - name: Install Android SDK
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$MANAGER" ]; then
+            MANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          fi
+          test -x "$MANAGER"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          yes | "$MANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
+          "$MANAGER" --sdk_root="$SDK" "platforms;android-36" "build-tools;36.0.0"
+      - name: Fetch QR decoder
+        run: |
+          mkdir -p android/lib
+          curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o android/lib/zxing.jar
+      - name: Collect corresponding source and license notices
+        run: python3 collect_notices.py android android-assets/legal --zxing android/lib/zxing.jar
+      - name: Compile and package
+        run: |
+          set -euxo pipefail
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+          mkdir -p out/classes out/dex
+          "$BT/aapt2" compile --dir android/res -o out/res.zip
+          "$BT/aapt2" link -I "$JAR" --manifest android/AndroidManifest.xml -A android-assets --min-sdk-version 26 --target-sdk-version 36 -o out/unsigned.apk out/res.zip
+          javac --release 8 -classpath "$JAR:android/lib/zxing.jar" -d out/classes $(find android/src -name '*.java')
+          jar cf out/classes.jar -C out/classes .
+          "$BT/d8" --min-api 26 --lib "$JAR" --output out/dex out/classes.jar android/lib/zxing.jar
+          (cd out/dex && zip -j ../unsigned.apk classes.dex)
+          "$BT/zipalign" -f -p 4 out/unsigned.apk out/aligned.apk
+      - name: Sign beta APK and verify
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/36.0.0"
+          if [ "$REPOSITORY_PRIVATE" != "true" ] && { [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; }; then
+            echo "::error::Public builds require a permanent signing key."
+            exit 1
+          fi
+          if { [ -n "$KEYSTORE_B64" ] && [ -z "$KEYSTORE_PASSWORD" ]; } || { [ -z "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; }; then
+            echo "::error::Configure both signing secrets or neither for a temporary beta key."
+            exit 1
+          fi
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/live.jks"
+          else
+            KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+            export KEYSTORE_PASSWORD
+            keytool -genkeypair -keystore "$RUNNER_TEMP/live.jks" -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" -alias live -keyalg RSA -keysize 3072 -validity 3650 -dname "CN=Live-Ausschnitt Beta"
+            echo "::warning::Temporary beta signing key. Updates will require uninstalling unless a persistent signing key is configured."
+          fi
+          mkdir -p release
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/live.jks" --ks-key-alias live --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out "release/$APK_FILE" out/aligned.apk
+          "$BT/apksigner" verify --verbose --print-certs "release/$APK_FILE"
+          "$BT/aapt2" dump badging "release/$APK_FILE" | grep "targetSdkVersion:'36'"
+          "$BT/aapt2" dump badging "release/$APK_FILE" | grep "package: name='de.liveausschnitt.v5' versionCode='$APK_CODE' versionName='$APK_VERSION'"
+          python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert {"assets/legal/LICENSE","assets/legal/SOURCE.zip"} <= set(z.namelist())' "release/$APK_FILE"
+          cp -r android-assets/legal release/legal
+          printf '%s\n' "$APK_VERSION" > release/AndroidVersion.txt
+          (cd release && sha256sum *.apk legal/SOURCE.zip > SHA256SUMS.txt)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install synthetic desktop server dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Emulator install and live TLS streaming test
+        run: |
+          set -euxo pipefail
+          SDK="$ANDROID_HOME"
+          MANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$MANAGER" ]; then MANAGER="$(find "$SDK/cmdline-tools" -type f -name sdkmanager -print -quit)"; fi
+          "$MANAGER" --sdk_root="$SDK" "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          export PATH="$SDK/platform-tools:$PATH"
+          adb version
+          AVDMANAGER="$(dirname "$MANAGER")/avdmanager"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/android-user"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf "no\n" | "$AVDMANAGER" create avd --force -n live_test -k "system-images;android-35;google_apis;x86_64" -p "$ANDROID_AVD_HOME/live_test.avd"
+          # Explicitly check both tools resolve the same AVD before trying to boot.
+          test -f "$ANDROID_AVD_HOME/live_test.avd/config.ini"
+          if [ ! -f "$ANDROID_AVD_HOME/live_test.ini" ]; then
+            printf "avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n" "$ANDROID_AVD_HOME/live_test.avd" > "$ANDROID_AVD_HOME/live_test.ini"
+          fi
+          "$SDK/emulator/emulator" -list-avds | grep -Fx live_test
+          sudo chmod 666 /dev/kvm
+          "$SDK/emulator/emulator" -avd live_test -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'adb emu kill || true; tail -100 "$RUNNER_TEMP/emulator.log" || true' EXIT
+          EMU_PID=$!
+          for i in $(seq 1 90); do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then echo "Emulator exited before boot"; exit 1; fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" || true)" = 1 ]; then break; fi
+            sleep 3
+          done
+          test "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1
+          adb shell input keyevent 82
+          adb install --no-incremental -g "release/$APK_FILE"
+          python android/tests/emulator_smoke.py
+          printf 'Commit %s; Java protocol tests, APK signature and emulator TLS stream test passed\n' "$GITHUB_SHA" > release/BUILD-VERIFIED.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.name }}
+          path: release/
+          if-no-files-found: error
+

@@ -1,0 +1,34 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+config.json
+config.tmp
+*.log
+*.lnk
+# Lokale Konfiguration und vertrauliche Zugangsdaten
+tls/
+*.pem
+*.key
+*.pfx
+*.p12
+*.cer
+*.crt
+.env
+.env.*
+
+# Signaturschlüssel und generierte Pakete
+*.jks
+*.keystore
+*.pkcs12
+android/lib/
+out/
+release/
+android-package/
+android-assets/
+legal-bundle/
+protocol-test/
+*.apk
+*.zip

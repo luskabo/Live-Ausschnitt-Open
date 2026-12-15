@@ -1,0 +1,79 @@
+name: Windows + Android
+on:
+  push:
+    branches: [main, v5-low-latency, release-preparation]
+    paths: ['**.py','installer.iss','requirements.txt','LICENSE','LICENSES/**','**.md','README.txt','android/**','.github/workflows/windows.yml','.github/workflows/android.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+  build:
+    needs: android
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Compile and generate icons
+        run: |
+          python -m compileall -q LiveAusschnitt.py cursor_overlay.py local_tls.py latest_stream.py apk_delivery.py
+          python make_icons.py
+      - name: Run server and protocol function tests
+        run: python test_live.py
+      - name: Probe available video encoders (diagnostic only)
+        run: python codec_probe.py
+      - name: Get the tested Android APK from the same workflow run
+        uses: actions/download-artifact@v4
+        with:
+          pattern: Live-Ausschnitt-Android-*
+          merge-multiple: true
+          path: android-package
+      - name: Verify the exact APK before bundling
+        shell: pwsh
+        run: |
+          $version = (Get-Content 'android-package\AndroidVersion.txt' -Raw).Trim()
+          if ($version -notmatch '^[A-Za-z0-9.-]{1,40}$') { throw 'Invalid Android version' }
+          $apk = "android-package\Live-Ausschnitt-Android-$version.apk"
+          if (@(Get-ChildItem 'android-package\*.apk').Count -ne 1) { throw 'Expected exactly one Android APK' }
+          $expected = ((Get-Content 'android-package\SHA256SUMS.txt' -Raw).Trim() -split '\s+')[0].ToLowerInvariant()
+          if ((Get-FileHash $apk -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'APK checksum mismatch' }
+          Copy-Item $apk 'android-package\LiveAusschnitt.apk'
+      - name: Collect corresponding source and license notices
+        run: python collect_notices.py windows legal-bundle
+      - name: Package windowed application
+        run: python -m PyInstaller --noconfirm --clean --windowed --onefile --name LiveAusschnitt --icon LiveAusschnitt.ico --add-data "LiveAusschnitt.ico;." --add-data "wach.mp4;." --add-data "icon-192.png;." --add-data "icon-512.png;." --add-data "android-package/LiveAusschnitt.apk;." --add-data "android-package/AndroidVersion.txt;." --add-data "legal-bundle;legal" LiveAusschnitt.py
+      - name: Build graphical installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          & $iscc installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item dist\LiveAusschnitt.exe release\Live-Ausschnitt-Windows-5.1.1-beta-Portable.exe
+          Copy-Item legal-bundle release\legal -Recurse
+          Get-ChildItem release\*.exe,release\legal\SOURCE.zip | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Out-String -Width 200 | Set-Content release\SHA256SUMS.txt
+      - name: Install beta silently and run packaged functional self-test
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path release\Live-Ausschnitt-Windows-5.1.1-beta-Setup.exe).Path
+          $install = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exit $($install.ExitCode)" }
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs\Live-Ausschnitt-V5\LiveAusschnitt.exe'
+          if (!(Test-Path $installed)) { throw 'Installed EXE missing' }
+          if (!(Test-Path (Join-Path (Split-Path $installed) 'Lizenzen\SOURCE.zip'))) { throw 'Installed corresponding source missing' }
+          $test = Start-Process -FilePath $installed -ArgumentList '--self-test' -Wait -PassThru
+          if ($test.ExitCode -ne 0) { throw "Packaged functional test exit $($test.ExitCode)" }
+          "Commit $env:GITHUB_SHA; source functional tests and installed EXE self-test passed" | Set-Content release\BUILD-VERIFIED.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Live-Ausschnitt-Windows-5.1.1-beta
+          path: release/
+          if-no-files-found: error
+

@@ -1,0 +1,5 @@
+mss>=9,<11
+Pillow>=10,<13
+qrcode>=7,<9
+
+cryptography>=44,<48
